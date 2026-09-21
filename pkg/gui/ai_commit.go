@@ -16,14 +16,17 @@ import (
 	"time"
 
 	"github.com/jesseduffield/lazygit/pkg/config"
+	"github.com/samber/lo"
 )
 
 const (
 	aiProviderAnthropic = "anthropic"
 	aiProviderGemini    = "gemini"
+	aiProviderClaudeCLI = "claude"
 
 	defaultAnthropicModel = "claude-sonnet-4-5-20250929"
 	defaultGeminiModel    = "gemini-2.5-flash"
+	defaultClaudeCLIModel = "sonnet"
 
 	defaultAIMaxTokens = 500
 )
@@ -133,7 +136,7 @@ Analyze the git diff below and generate an appropriate commit message:`
 func resolveAICommitSettings(aiConfig config.AIConfig) aiCommitSettings {
 	provider := strings.ToLower(strings.TrimSpace(aiConfig.Provider))
 	if provider == "" {
-		provider = aiProviderAnthropic
+		provider = aiProviderClaudeCLI
 	}
 
 	model := strings.TrimSpace(aiConfig.Model)
@@ -148,7 +151,7 @@ func resolveAICommitSettings(aiConfig config.AIConfig) aiCommitSettings {
 			model:    model,
 			envKey:   "GEMINI_API_KEY",
 		}
-	default:
+	case aiProviderAnthropic:
 		if model == "" {
 			model = defaultAnthropicModel
 		}
@@ -156,6 +159,18 @@ func resolveAICommitSettings(aiConfig config.AIConfig) aiCommitSettings {
 			provider: aiProviderAnthropic,
 			model:    model,
 			envKey:   "ANTHROPIC_API_KEY",
+		}
+	default:
+		// The claude CLI authenticates with its own stored OAuth credentials,
+		// so there is no envKey to look up. Pin Sonnet rather than inheriting
+		// the CLI's default, which is a heavier model than a commit message needs.
+		if model == "" {
+			model = defaultClaudeCLIModel
+		}
+		return aiCommitSettings{
+			provider: aiProviderClaudeCLI,
+			model:    model,
+			envKey:   "",
 		}
 	}
 }
@@ -178,14 +193,18 @@ func (gui *Gui) GenerateAICommitMessage() string {
 
 	settings := resolveAICommitSettings(aiConfig)
 	if aiConfig.Provider != "" && strings.ToLower(strings.TrimSpace(aiConfig.Provider)) != settings.provider {
-		gui.c.LogCommand(fmt.Sprintf("Unknown AI provider %q, using anthropic", aiConfig.Provider), false)
+		gui.c.LogCommand(fmt.Sprintf("Unknown AI provider %q, using claude CLI", aiConfig.Provider), false)
 	}
 
-	apiKey, err := loadEnvValue(settings.envKey)
-	if err != nil || apiKey == "" {
-		gui.c.LogCommand(fmt.Sprintf("Error: %s not found in .env file: %v", settings.envKey, err), false)
-		gui.c.Toast(fmt.Sprintf("AI commit failed: %v", err))
-		return ""
+	var apiKey string
+	if settings.envKey != "" {
+		var err error
+		apiKey, err = loadEnvValue(settings.envKey)
+		if err != nil || apiKey == "" {
+			gui.c.LogCommand(fmt.Sprintf("Error: %s not found in .env file: %v", settings.envKey, err), false)
+			gui.c.Toast(fmt.Sprintf("AI commit failed: %v", err))
+			return ""
+		}
 	}
 
 	gui.c.LogCommand("Getting staged diff...", false)
@@ -216,13 +235,19 @@ func (gui *Gui) GenerateAICommitMessage() string {
 
 	timeout := aiConfig.Timeout
 	if timeout == 0 {
-		timeout = 10
+		// The claude CLI boots a session before it answers, so it needs a far
+		// more generous default than a direct HTTP call does.
+		if settings.provider == aiProviderClaudeCLI {
+			timeout = 60
+		} else {
+			timeout = 10
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	defer cancel()
 
-	gui.c.LogCommand(fmt.Sprintf("Calling %s API (%s, timeout: %ds)...", settings.provider, settings.model, timeout), false)
+	gui.c.LogCommand(fmt.Sprintf("Calling %s (%s, timeout: %ds)...", settings.provider, settings.model, timeout), false)
 	startTime := time.Now()
 	message, err := gui.callCommitMessageAPI(ctx, settings, apiKey, fullPrompt)
 	elapsed := time.Since(startTime)
@@ -252,9 +277,85 @@ func (gui *Gui) callCommitMessageAPI(ctx context.Context, settings aiCommitSetti
 	switch settings.provider {
 	case aiProviderGemini:
 		return gui.callGeminiAPI(ctx, settings.model, apiKey, prompt)
-	default:
+	case aiProviderAnthropic:
 		return gui.callAnthropicAPI(ctx, settings.model, apiKey, prompt)
+	default:
+		return gui.callClaudeCLI(ctx, settings.model, prompt)
 	}
+}
+
+// callClaudeCLI shells out to the `claude` CLI in print mode, which
+// authenticates with the OAuth credentials the CLI already holds. This bills
+// the Claude subscription rather than metered API credits.
+//
+// ANTHROPIC_API_KEY is stripped from the child environment on purpose: when it
+// is present the CLI prefers it over the stored OAuth token, which silently
+// routes the request back to the metered API.
+func (gui *Gui) callClaudeCLI(ctx context.Context, model string, prompt string) (string, error) {
+	args := []string{"-p"}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+
+	cmd := exec.CommandContext(ctx, "claude", args...)
+	cmd.Env = environWithout("ANTHROPIC_API_KEY")
+
+	// The prompt goes in on stdin, never as an argv. A user prompt whose line
+	// begins with "-" would otherwise be parsed as a CLI flag, and a large
+	// staged diff could blow past the system's argument-length limit.
+	cmd.Stdin = strings.NewReader(prompt)
+
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+
+	if err := cmd.Run(); err != nil {
+		if ctx.Err() == context.DeadlineExceeded {
+			return "", fmt.Errorf("claude CLI timed out")
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("claude CLI failed: %s", msg)
+	}
+
+	out := strings.TrimSpace(stdout.String())
+	if out == "" {
+		return "", fmt.Errorf("claude CLI returned no output")
+	}
+	return extractCLIMessage(out), nil
+}
+
+// fencedBlockRegex matches a fenced code block and captures its contents.
+var fencedBlockRegex = regexp.MustCompile("(?s)```[a-zA-Z]*\n(.*?)```")
+
+// extractCLIMessage pulls the commit message out of the claude CLI's stdout.
+//
+// The CLI runs the user's full configuration, so hooks and skill-resolution
+// notices can prepend commentary to the answer. When the model fences its
+// reply, that fence is the only part we want; otherwise fall back to the whole
+// output with known preamble lines dropped.
+func extractCLIMessage(out string) string {
+	if m := fencedBlockRegex.FindStringSubmatch(out); m != nil {
+		if inner := strings.TrimSpace(m[1]); inner != "" {
+			return inner
+		}
+	}
+
+	lines := strings.Split(out, "\n")
+	for len(lines) > 0 && strings.HasPrefix(strings.TrimSpace(lines[0]), "Resolved skill:") {
+		lines = lines[1:]
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+// environWithout returns the current environment minus the named variable.
+func environWithout(key string) []string {
+	prefix := key + "="
+	return lo.Filter(os.Environ(), func(kv string, _ int) bool {
+		return !strings.HasPrefix(kv, prefix)
+	})
 }
 
 // getStagedDiff retrieves the diff of staged changes

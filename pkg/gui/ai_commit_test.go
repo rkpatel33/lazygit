@@ -15,8 +15,36 @@ func TestResolveAICommitSettings(t *testing.T) {
 		envKey   string
 	}{
 		{
-			name:     "defaults to anthropic",
+			name:     "defaults to the claude CLI, which needs no api key",
 			config:   config.AIConfig{},
+			provider: aiProviderClaudeCLI,
+			model:    defaultClaudeCLIModel,
+			envKey:   "",
+		},
+		{
+			name: "explicit claude CLI model override",
+			config: config.AIConfig{
+				Provider: "claude",
+				Model:    "opus",
+			},
+			provider: aiProviderClaudeCLI,
+			model:    "opus",
+			envKey:   "",
+		},
+		{
+			name: "unknown provider falls back to the claude CLI",
+			config: config.AIConfig{
+				Provider: "notarealprovider",
+			},
+			provider: aiProviderClaudeCLI,
+			model:    defaultClaudeCLIModel,
+			envKey:   "",
+		},
+		{
+			name: "explicit anthropic still uses the metered api",
+			config: config.AIConfig{
+				Provider: "anthropic",
+			},
 			provider: aiProviderAnthropic,
 			model:    defaultAnthropicModel,
 			envKey:   "ANTHROPIC_API_KEY",
@@ -63,6 +91,48 @@ func TestResolveAICommitSettings(t *testing.T) {
 			}
 			if settings.envKey != tt.envKey {
 				t.Fatalf("envKey = %q, want %q", settings.envKey, tt.envKey)
+			}
+		})
+	}
+}
+
+func TestExtractCLIMessage(t *testing.T) {
+	scenarios := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{
+			name:     "fenced block after a hook preamble",
+			input:    "Resolved skill: rp-git-commit — not applicable.\n\n```\nfeat: add claude CLI provider\n```",
+			expected: "feat: add claude CLI provider",
+		},
+		{
+			name:     "bare message with no fence",
+			input:    "feat: add claude CLI provider",
+			expected: "feat: add claude CLI provider",
+		},
+		{
+			name:     "preamble with no fence",
+			input:    "Resolved skill: something\nfeat: add claude CLI provider",
+			expected: "feat: add claude CLI provider",
+		},
+		{
+			name:     "multi-line body inside fence",
+			input:    "```\nfeat: add provider\n\nLonger body text.\n```",
+			expected: "feat: add provider\n\nLonger body text.",
+		},
+		{
+			name:     "language-tagged fence",
+			input:    "```text\nfix: handle empty diff\n```",
+			expected: "fix: handle empty diff",
+		},
+	}
+
+	for _, s := range scenarios {
+		t.Run(s.name, func(t *testing.T) {
+			if actual := extractCLIMessage(s.input); actual != s.expected {
+				t.Errorf("expected %q, got %q", s.expected, actual)
 			}
 		})
 	}
