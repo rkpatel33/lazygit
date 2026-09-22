@@ -538,11 +538,13 @@ git:
     # If true, enable AI-powered commit message generation
     enabled: false
 
-    # LLM provider: 'anthropic' (default) or 'gemini'
+    # LLM provider: 'claude' (default, uses the claude CLI's OAuth login),
+    # 'anthropic' (metered API key), 'gemini' or 'ollama' (Ollama Cloud)
     provider: ""
 
-    # Model override. Defaults to claude-sonnet-4-5-20250929 (anthropic) or
-    # gemini-2.5-flash (gemini)
+    # Model override. Defaults to the claude CLI's own default (claude),
+    # claude-sonnet-4-5-20250929 (anthropic), gemini-3-flash (gemini) or
+    # glm-5.3-flash:cloud (ollama)
     model: ""
 
     # Custom prompt for commit message generation (optional)
