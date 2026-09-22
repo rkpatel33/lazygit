@@ -432,9 +432,9 @@ type AIConfig struct {
 	// If true, enable AI-powered commit message generation
 	Enabled bool `yaml:"enabled"`
 	// LLM provider: 'claude' (default, uses the claude CLI's OAuth login),
-	// 'anthropic' (metered API key) or 'gemini'
-	Provider string `yaml:"provider" jsonschema:"enum=claude,enum=anthropic,enum=gemini"`
-	// Model override. Defaults to the claude CLI's own default (claude), claude-sonnet-4-5-20250929 (anthropic) or gemini-2.5-flash (gemini)
+	// 'anthropic' (metered API key), 'gemini' or 'ollama' (Ollama Cloud)
+	Provider string `yaml:"provider" jsonschema:"enum=claude,enum=anthropic,enum=gemini,enum=ollama"`
+	// Model override. Defaults to the claude CLI's own default (claude), claude-sonnet-4-5-20250929 (anthropic), gemini-3-flash (gemini) or glm-5.3-flash:cloud (ollama)
 	Model string `yaml:"model"`
 	// Custom prompt for commit message generation (optional)
 	Prompt string `yaml:"prompt"`

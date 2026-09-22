@@ -78,6 +78,25 @@ func TestResolveAICommitSettings(t *testing.T) {
 			model:    "gemini-2.5-flash-lite",
 			envKey:   "GEMINI_API_KEY",
 		},
+		{
+			name: "ollama cloud defaults",
+			config: config.AIConfig{
+				Provider: "ollama",
+			},
+			provider: aiProviderOllama,
+			model:    defaultOllamaModel,
+			envKey:   "OLLAMA_API_KEY",
+		},
+		{
+			name: "ollama cloud model override",
+			config: config.AIConfig{
+				Provider: "ollama",
+				Model:    "qwen3-coder:480b-cloud",
+			},
+			provider: aiProviderOllama,
+			model:    "qwen3-coder:480b-cloud",
+			envKey:   "OLLAMA_API_KEY",
+		},
 	}
 
 	for _, tt := range tests {

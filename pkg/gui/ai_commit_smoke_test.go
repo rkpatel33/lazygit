@@ -59,6 +59,14 @@ func TestSmokeAICommitProviders(t *testing.T) {
 				return gui.callGeminiAPI(ctx, defaultGeminiModel, apiKey, fullPrompt)
 			},
 		},
+		{
+			name:   "ollama",
+			envKey: "OLLAMA_API_KEY",
+			model:  defaultOllamaModel,
+			call: func(apiKey string) (string, error) {
+				return gui.callOllamaAPI(ctx, defaultOllamaModel, apiKey, fullPrompt)
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			apiKey, err := loadEnvValue(tc.envKey)
@@ -83,6 +91,6 @@ func TestSmokeAICommitProviders(t *testing.T) {
 	}
 
 	if !ran {
-		t.Fatal("no API keys found in ~/.config/lazygit/.env (need ANTHROPIC_API_KEY and/or GEMINI_API_KEY)")
+		t.Fatal("no API keys found in ~/.config/lazygit/.env (need ANTHROPIC_API_KEY, GEMINI_API_KEY and/or OLLAMA_API_KEY)")
 	}
 }

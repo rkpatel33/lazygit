@@ -1,20 +1,25 @@
 default:
     just --list
 
-# Build lazygit with custom version info to ./lazygit (what the `lg` alias points to).
+# Build lazygit with custom version info to ./lazygit (what the `lg` alias points to),
+# then repoint ~/.local/bin/lazygit at this fork's binary so a bare `lazygit` command
+# (first hit on $PATH) never silently falls back to Homebrew's vanilla upstream build.
 build:
     go build -o lazygit -ldflags "-X main.version=$(git describe --tags --abbrev=0 2>/dev/null || echo dev)-custom -X main.commit=$(git rev-parse --short HEAD) -X main.date=$(date -u +%Y-%m-%dT%H:%M:%SZ) -X main.buildSource=local" .
+    ln -sf "$(pwd)/lazygit" ~/.local/bin/lazygit
 
 # Build with optimizations disabled (to make debugging easier).
 build-debug:
     go build -gcflags='all=-N -l'
 
-# Real API smoke test — hits Anthropic/Gemini with a sample diff (keys from ~/.config/lazygit/.env)
+# Real API smoke test — hits Anthropic/Gemini/Ollama with a sample diff (keys from ~/.config/lazygit/.env)
 smoke-ai:
     go test -tags=smoke ./pkg/gui -run TestSmokeAICommitProviders -count=1 -v
 
-install:
-    go install
+# Alias for `build` — installing this fork IS building it; there is no separate
+# GOPATH copy to maintain. (Upstream's plain `go install` used to run here, which
+# is how a stray, unversioned build ended up at ~/go/bin/lazygit.)
+install: build
 
 run: build
     ./lazygit

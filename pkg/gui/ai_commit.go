@@ -23,10 +23,12 @@ const (
 	aiProviderAnthropic = "anthropic"
 	aiProviderGemini    = "gemini"
 	aiProviderClaudeCLI = "claude"
+	aiProviderOllama    = "ollama"
 
 	defaultAnthropicModel = "claude-sonnet-4-5-20250929"
-	defaultGeminiModel    = "gemini-2.5-flash"
+	defaultGeminiModel    = "gemini-3-flash"
 	defaultClaudeCLIModel = "sonnet"
+	defaultOllamaModel    = "glm-5.3-flash:cloud"
 
 	defaultAIMaxTokens = 500
 )
@@ -97,6 +99,32 @@ type geminiError struct {
 	Status  string `json:"status"`
 }
 
+// Ollama Cloud API types. Ollama Cloud speaks the OpenAI chat-completions
+// wire format at https://ollama.com/v1/chat/completions.
+type ollamaRequest struct {
+	Model     string          `json:"model"`
+	Messages  []ollamaMessage `json:"messages"`
+	MaxTokens int             `json:"max_tokens"`
+}
+
+type ollamaMessage struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+type ollamaResponse struct {
+	Choices []ollamaChoice `json:"choices"`
+	Error   *ollamaError   `json:"error,omitempty"`
+}
+
+type ollamaChoice struct {
+	Message ollamaMessage `json:"message"`
+}
+
+type ollamaError struct {
+	Message string `json:"message"`
+}
+
 // Default prompt following Claude Code's commit message style
 const defaultCommitPrompt = `Generate a git commit message by analyzing the diff below.
 
@@ -159,6 +187,15 @@ func resolveAICommitSettings(aiConfig config.AIConfig) aiCommitSettings {
 			provider: aiProviderAnthropic,
 			model:    model,
 			envKey:   "ANTHROPIC_API_KEY",
+		}
+	case aiProviderOllama:
+		if model == "" {
+			model = defaultOllamaModel
+		}
+		return aiCommitSettings{
+			provider: aiProviderOllama,
+			model:    model,
+			envKey:   "OLLAMA_API_KEY",
 		}
 	default:
 		// The claude CLI authenticates with its own stored OAuth credentials,
@@ -279,6 +316,8 @@ func (gui *Gui) callCommitMessageAPI(ctx context.Context, settings aiCommitSetti
 		return gui.callGeminiAPI(ctx, settings.model, apiKey, prompt)
 	case aiProviderAnthropic:
 		return gui.callAnthropicAPI(ctx, settings.model, apiKey, prompt)
+	case aiProviderOllama:
+		return gui.callOllamaAPI(ctx, settings.model, apiKey, prompt)
 	default:
 		return gui.callClaudeCLI(ctx, settings.model, prompt)
 	}
@@ -488,6 +527,65 @@ func (gui *Gui) callGeminiAPI(ctx context.Context, model string, apiKey string, 
 	return apiResp.Candidates[0].Content.Parts[0].Text, nil
 }
 
+// callOllamaAPI makes a direct HTTP call to Ollama Cloud's OpenAI-compatible
+// chat-completions endpoint.
+func (gui *Gui) callOllamaAPI(ctx context.Context, model string, apiKey string, prompt string) (string, error) {
+	reqBody := ollamaRequest{
+		Model: model,
+		Messages: []ollamaMessage{
+			{
+				Role:    "user",
+				Content: prompt,
+			},
+		},
+		MaxTokens: defaultAIMaxTokens,
+	}
+
+	jsonData, err := json.Marshal(reqBody)
+	if err != nil {
+		return "", fmt.Errorf("failed to marshal request: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "POST", "https://ollama.com/v1/chat/completions", bytes.NewBuffer(jsonData))
+	if err != nil {
+		return "", fmt.Errorf("failed to create request: %w", err)
+	}
+
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+apiKey)
+
+	client := &http.Client{}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("API request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("failed to read response: %w", err)
+	}
+
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(body))
+	}
+
+	var apiResp ollamaResponse
+	if err := json.Unmarshal(body, &apiResp); err != nil {
+		return "", fmt.Errorf("failed to parse response: %w", err)
+	}
+
+	if apiResp.Error != nil {
+		return "", fmt.Errorf("API error: %s", apiResp.Error.Message)
+	}
+
+	if len(apiResp.Choices) == 0 {
+		return "", fmt.Errorf("API returned no content")
+	}
+
+	return apiResp.Choices[0].Message.Content, nil
+}
+
 // loadEnvValue reads a key from the .env file in the lazygit config directory.
 func loadEnvValue(key string) (string, error) {
 	envPath := filepath.Join(config.ConfigDir(), ".env")
@@ -504,6 +602,9 @@ func loadEnvValue(key string) (string, error) {
 		if strings.HasPrefix(line, prefix) {
 			return strings.TrimSpace(line[len(prefix):]), nil
 		}
+	}
+	if err := scanner.Err(); err != nil {
+		return "", fmt.Errorf("failed to read %s: %w", envPath, err)
 	}
 	return "", fmt.Errorf("%s not found in %s", key, envPath)
 }
