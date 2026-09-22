@@ -1,11 +1,47 @@
 package config
 
 import (
+	"path/filepath"
 	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 )
+
+// TestDefaultConfigHomeNeverDefaultsToMacAppSupport guards against a real bug
+// this fork hit: on Darwin, the vendored adrg/xdg library defaults
+// xdg.ConfigHome to ~/Library/Application Support whenever XDG_CONFIG_HOME
+// isn't set - and many launch contexts (launchd, cron, a Finder double-click)
+// never set it. That silently split config state across two files with no
+// indication why an edit "wasn't taking". We never want a fresh config file
+// created there, so this fails loudly if that ever regresses.
+//
+// This exercises defaultConfigHome() directly rather than the full
+// findConfigFile()/ConfigDir() path: those also consult xdg.SearchConfigFile,
+// which resolves its search directories from the process's real environment
+// at package-init time, so t.Setenv can't make it hermetic - it would keep
+// finding this machine's real ~/.config/lazygit regardless of the env vars
+// this test sets.
+func TestDefaultConfigHomeNeverDefaultsToMacAppSupport(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+
+	dir := defaultConfigHome()
+
+	assert.NotContains(t, dir, "Application Support",
+		"defaultConfigHome() resolved to the macOS-native config location; we only ever want %s",
+		filepath.Join(home, ".config"))
+	assert.Equal(t, filepath.Join(home, ".config"), dir)
+}
+
+func TestDefaultConfigHomeHonorsXDGConfigHome(t *testing.T) {
+	custom := filepath.Join(t.TempDir(), "custom-xdg-config")
+	t.Setenv("XDG_CONFIG_HOME", custom)
+
+	assert.Equal(t, custom, defaultConfigHome())
+}
 
 func TestKeybindingPlatform(t *testing.T) {
 	scenarios := []struct {

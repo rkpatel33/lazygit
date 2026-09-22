@@ -754,7 +754,27 @@ func findConfigFile(filename string) (exists bool, path string) {
 		return true, configFilepath
 	}
 
-	return false, filepath.Join(xdg.ConfigHome, "lazygit", filename)
+	return false, filepath.Join(defaultConfigHome(), "lazygit", filename)
+}
+
+// defaultConfigHome is where a brand-new config file is created when none
+// exists yet anywhere xdg.SearchConfigFile already looked.
+//
+// It deliberately does NOT fall back to xdg.ConfigHome: on Darwin, the
+// adrg/xdg library defaults that to ~/Library/Application Support whenever
+// XDG_CONFIG_HOME isn't set (many launch contexts - launchd, cron, a GUI
+// double-click - never set it). This fork always wants ~/.config/lazygit,
+// matching the XDG convention every other lazygit config path already
+// assumes and matching the location this fork's own build/install tooling
+// writes to.
+func defaultConfigHome() string {
+	if envConfigHome := os.Getenv("XDG_CONFIG_HOME"); envConfigHome != "" {
+		return envConfigHome
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return filepath.Join(home, ".config")
+	}
+	return xdg.ConfigHome
 }
 
 var ConfigFilename = "config.yml"
