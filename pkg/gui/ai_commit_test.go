@@ -1,158 +1,151 @@
 package gui
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
-
-	"github.com/jesseduffield/lazygit/pkg/config"
 )
 
-func TestResolveAICommitSettings(t *testing.T) {
-	tests := []struct {
-		name     string
-		config   config.AIConfig
-		provider string
-		model    string
-		envKey   string
-	}{
-		{
-			name:     "defaults to the claude CLI, which needs no api key",
-			config:   config.AIConfig{},
-			provider: aiProviderClaudeCLI,
-			model:    defaultClaudeCLIModel,
-			envKey:   "",
-		},
-		{
-			name: "explicit claude CLI model override",
-			config: config.AIConfig{
-				Provider: "claude",
-				Model:    "opus",
-			},
-			provider: aiProviderClaudeCLI,
-			model:    "opus",
-			envKey:   "",
-		},
-		{
-			name: "unknown provider falls back to the claude CLI",
-			config: config.AIConfig{
-				Provider: "notarealprovider",
-			},
-			provider: aiProviderClaudeCLI,
-			model:    defaultClaudeCLIModel,
-			envKey:   "",
-		},
-		{
-			name: "explicit anthropic still uses the metered api",
-			config: config.AIConfig{
-				Provider: "anthropic",
-			},
-			provider: aiProviderAnthropic,
-			model:    defaultAnthropicModel,
-			envKey:   "ANTHROPIC_API_KEY",
-		},
-		{
-			name: "explicit anthropic model override",
-			config: config.AIConfig{
-				Provider: "anthropic",
-				Model:    "claude-opus-4-20250514",
-			},
-			provider: aiProviderAnthropic,
-			model:    "claude-opus-4-20250514",
-			envKey:   "ANTHROPIC_API_KEY",
-		},
-		{
-			name: "gemini defaults",
-			config: config.AIConfig{
-				Provider: "gemini",
-			},
-			provider: aiProviderGemini,
-			model:    defaultGeminiModel,
-			envKey:   "GEMINI_API_KEY",
-		},
-		{
-			name: "gemini model override",
-			config: config.AIConfig{
-				Provider: "gemini",
-				Model:    "gemini-2.5-flash-lite",
-			},
-			provider: aiProviderGemini,
-			model:    "gemini-2.5-flash-lite",
-			envKey:   "GEMINI_API_KEY",
-		},
-		{
-			name: "ollama cloud defaults",
-			config: config.AIConfig{
-				Provider: "ollama",
-			},
-			provider: aiProviderOllama,
-			model:    defaultOllamaModel,
-			envKey:   "OLLAMA_API_KEY",
-		},
-		{
-			name: "ollama cloud model override",
-			config: config.AIConfig{
-				Provider: "ollama",
-				Model:    "qwen3-coder:480b-cloud",
-			},
-			provider: aiProviderOllama,
-			model:    "qwen3-coder:480b-cloud",
-			envKey:   "OLLAMA_API_KEY",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			settings := resolveAICommitSettings(tt.config)
-			if settings.provider != tt.provider {
-				t.Fatalf("provider = %q, want %q", settings.provider, tt.provider)
-			}
-			if settings.model != tt.model {
-				t.Fatalf("model = %q, want %q", settings.model, tt.model)
-			}
-			if settings.envKey != tt.envKey {
-				t.Fatalf("envKey = %q, want %q", settings.envKey, tt.envKey)
-			}
-		})
-	}
-}
-
-func TestExtractCLIMessage(t *testing.T) {
+// The API key lives in one place only: <config dir>/.env. These tests pin
+// down that every way of not finding it is an error, because a silent
+// fallback is what made the old code hide a broken setup.
+func TestLoadAnthropicAPIKey(t *testing.T) {
 	scenarios := []struct {
-		name     string
-		input    string
-		expected string
+		name        string
+		envFile     *string // nil means the file does not exist
+		expectedKey string
+		errContains string
 	}{
 		{
-			name:     "fenced block after a hook preamble",
-			input:    "Resolved skill: rp-git-commit — not applicable.\n\n```\nfeat: add claude CLI provider\n```",
-			expected: "feat: add claude CLI provider",
+			name:        "missing .env file",
+			envFile:     nil,
+			errContains: "cannot open",
 		},
 		{
-			name:     "bare message with no fence",
-			input:    "feat: add claude CLI provider",
-			expected: "feat: add claude CLI provider",
+			name:        "key not in file",
+			envFile:     ptr("OTHER_KEY=abc\n"),
+			errContains: "ANTHROPIC_API_KEY not found",
 		},
 		{
-			name:     "preamble with no fence",
-			input:    "Resolved skill: something\nfeat: add claude CLI provider",
-			expected: "feat: add claude CLI provider",
+			name:        "key present but empty",
+			envFile:     ptr("ANTHROPIC_API_KEY=\n"),
+			errContains: "ANTHROPIC_API_KEY is empty",
 		},
 		{
-			name:     "multi-line body inside fence",
-			input:    "```\nfeat: add provider\n\nLonger body text.\n```",
-			expected: "feat: add provider\n\nLonger body text.",
-		},
-		{
-			name:     "language-tagged fence",
-			input:    "```text\nfix: handle empty diff\n```",
-			expected: "fix: handle empty diff",
+			name:        "key found among other entries",
+			envFile:     ptr("GEMINI_API_KEY=zzz\nANTHROPIC_API_KEY=sk-ant-123\n"),
+			expectedKey: "sk-ant-123",
 		},
 	}
 
 	for _, s := range scenarios {
 		t.Run(s.name, func(t *testing.T) {
-			if actual := extractCLIMessage(s.input); actual != s.expected {
-				t.Errorf("expected %q, got %q", s.expected, actual)
+			dir := t.TempDir()
+			if s.envFile != nil {
+				if err := os.WriteFile(filepath.Join(dir, ".env"), []byte(*s.envFile), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			key, err := loadAnthropicAPIKey(dir)
+			if s.errContains != "" {
+				if err == nil || !strings.Contains(err.Error(), s.errContains) {
+					t.Fatalf("expected error containing %q, got %v", s.errContains, err)
+				}
+				// The message must tell the user where to put the key.
+				if !strings.Contains(err.Error(), filepath.Join(dir, ".env")) {
+					t.Fatalf("error should name the .env path, got %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if key != s.expectedKey {
+				t.Fatalf("key = %q, want %q", key, s.expectedKey)
 			}
 		})
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+func TestCallAnthropicAPI(t *testing.T) {
+	scenarios := []struct {
+		name        string
+		status      int
+		body        string
+		expected    string
+		errContains string
+	}{
+		{
+			name:     "returns the first text block",
+			status:   http.StatusOK,
+			body:     `{"content":[{"type":"text","text":"Add the thing"}]}`,
+			expected: "Add the thing",
+		},
+		{
+			name:        "non-200 status is an error that includes the body",
+			status:      http.StatusUnauthorized,
+			body:        `{"error":{"type":"authentication_error","message":"invalid x-api-key"}}`,
+			errContains: "401",
+		},
+		{
+			name:        "empty content is an error, not an empty message",
+			status:      http.StatusOK,
+			body:        `{"content":[]}`,
+			errContains: "no content",
+		},
+		{
+			name:        "blank text is an error, not an empty message",
+			status:      http.StatusOK,
+			body:        `{"content":[{"type":"text","text":"   "}]}`,
+			errContains: "empty",
+		},
+	}
+
+	for _, s := range scenarios {
+		t.Run(s.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("x-api-key") != "sk-ant-test" {
+					t.Errorf("x-api-key header = %q", r.Header.Get("x-api-key"))
+				}
+				w.WriteHeader(s.status)
+				_, _ = w.Write([]byte(s.body))
+			}))
+			defer server.Close()
+
+			got, err := callAnthropicAPI(context.Background(), server.URL, "sk-ant-test", "prompt")
+			if s.errContains != "" {
+				if err == nil || !strings.Contains(err.Error(), s.errContains) {
+					t.Fatalf("expected error containing %q, got %v", s.errContains, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != s.expected {
+				t.Fatalf("got %q, want %q", got, s.expected)
+			}
+		})
+	}
+}
+
+func TestAnthropicModelIsSonnet55(t *testing.T) {
+	if anthropicModel != "claude-sonnet-5-5" {
+		t.Fatalf("anthropicModel = %q, want claude-sonnet-5-5", anthropicModel)
+	}
+}
+
+func TestCleanMarkdownFormatting(t *testing.T) {
+	input := "```\nAdd the thing\n\nBecause reasons.\n```"
+	want := "Add the thing\n\nBecause reasons."
+	if got := cleanMarkdownFormatting(input); got != want {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }

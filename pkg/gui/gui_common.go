@@ -230,6 +230,6 @@ func (self *guiCommon) WithInlineStatus(item types.HasUrn, operation types.ItemO
 	return nil
 }
 
-func (self *guiCommon) GenerateAICommitMessage() string {
+func (self *guiCommon) GenerateAICommitMessage() (string, error) {
 	return self.gui.GenerateAICommitMessage()
 }

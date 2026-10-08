@@ -12,9 +12,9 @@ build:
 build-debug:
     go build -gcflags='all=-N -l'
 
-# Real API smoke test — hits Anthropic/Gemini/Ollama with a sample diff (keys from ~/.config/lazygit/.env)
+# Real API smoke test — hits Anthropic (Sonnet 5.5) with a sample prompt; key from ~/.config/lazygit/.env
 smoke-ai:
-    go test -tags=smoke ./pkg/gui -run TestSmokeAICommitProviders -count=1 -v
+    go test -tags=smoke ./pkg/gui -run TestSmokeAnthropicCommitMessage -count=1 -v
 
 # Alias for `build` — installing this fork IS building it; there is no separate
 # GOPATH copy to maintain. (Upstream's plain `go install` used to run here, which

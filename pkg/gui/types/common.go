@@ -157,7 +157,7 @@ type IGuiCommon interface {
 	InDemo() bool
 
 	// Generate AI-powered commit message (if enabled in config)
-	GenerateAICommitMessage() string
+	GenerateAICommitMessage() (string, error)
 }
 
 type IModeMgr interface {

@@ -535,26 +535,16 @@ git:
 
   # AI-powered commit message generation
   ai:
-    # If true, enable AI-powered commit message generation
+    # If true, enable AI-powered commit message generation. It uses Claude Sonnet
+    # 5.5 with the ANTHROPIC_API_KEY in <config dir>/.env, and shows an error if
+    # that key is missing.
     enabled: false
-
-    # LLM provider: 'claude' (default, uses the claude CLI's OAuth login),
-    # 'anthropic' (metered API key), 'gemini' or 'ollama' (Ollama Cloud)
-    provider: ""
-
-    # Model override. Defaults to the claude CLI's own default (claude),
-    # claude-sonnet-4-5-20250929 (anthropic), gemini-3-flash (gemini) or
-    # glm-5.3-flash:cloud (ollama)
-    model: ""
 
     # Custom prompt for commit message generation (optional)
     prompt: ""
 
-    # Timeout in seconds for API calls
+    # Timeout in seconds for the API call (default 30)
     timeout: null
-
-    # If true, fall back to manual input if AI generation fails
-    fallbackOnError: false
 
 # Config relating to git worktrees
 worktree:

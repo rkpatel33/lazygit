@@ -212,12 +212,13 @@ func (self *WorkingTreeHelper) HandleCommitPress() error {
 
 		// Run AI generation asynchronously so logs stream in real-time
 		return self.c.WithWaitingStatus(self.c.Tr.GeneratingCommitMessage, func(task gocui.Task) error {
-			aiMessage := self.c.GenerateAICommitMessage()
-			if aiMessage != "" {
-				return self.HandleCommitPressWithMessage(aiMessage, false)
+			// A failure is returned (and shown as an error popup) rather than
+			// falling back to the manual flow, so a broken setup is never silent.
+			aiMessage, err := self.c.GenerateAICommitMessage()
+			if err != nil {
+				return err
 			}
-			// If AI failed, fall through to normal flow
-			return self.handleCommitPressWithoutAI()
+			return self.HandleCommitPressWithMessage(aiMessage, false)
 		})
 	}
 

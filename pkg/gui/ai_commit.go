@@ -16,30 +16,21 @@ import (
 	"time"
 
 	"github.com/jesseduffield/lazygit/pkg/config"
-	"github.com/samber/lo"
 )
 
 const (
-	aiProviderAnthropic = "anthropic"
-	aiProviderGemini    = "gemini"
-	aiProviderClaudeCLI = "claude"
-	aiProviderOllama    = "ollama"
-
-	defaultAnthropicModel = "claude-sonnet-4-5-20250929"
-	defaultGeminiModel    = "gemini-3-flash"
-	defaultClaudeCLIModel = "sonnet"
-	defaultOllamaModel    = "glm-5.3-flash:cloud"
+	// One provider, one model, one place for the key. Everything else was
+	// removed on purpose: each extra option was another way to end up with a
+	// silently empty commit message.
+	anthropicModel    = "claude-sonnet-5-5"
+	anthropicEndpoint = "https://api.anthropic.com/v1/messages"
+	anthropicAPIKey   = "ANTHROPIC_API_KEY"
 
 	defaultAIMaxTokens = 500
+	defaultAITimeout   = 30
 )
 
-type aiCommitSettings struct {
-	provider string
-	model    string
-	envKey   string
-}
-
-// Anthropic API types for making direct API calls
+// Anthropic Messages API wire types.
 type anthropicRequest struct {
 	Model     string             `json:"model"`
 	MaxTokens int                `json:"max_tokens"`
@@ -63,65 +54,6 @@ type anthropicContent struct {
 
 type anthropicError struct {
 	Type    string `json:"type"`
-	Message string `json:"message"`
-}
-
-// Gemini API types for making direct API calls
-type geminiRequest struct {
-	Contents         []geminiContent        `json:"contents"`
-	GenerationConfig geminiGenerationConfig `json:"generationConfig"`
-}
-
-type geminiContent struct {
-	Parts []geminiPart `json:"parts"`
-}
-
-type geminiPart struct {
-	Text string `json:"text"`
-}
-
-type geminiGenerationConfig struct {
-	MaxOutputTokens int `json:"maxOutputTokens"`
-}
-
-type geminiResponse struct {
-	Candidates []geminiCandidate `json:"candidates"`
-	Error      *geminiError      `json:"error,omitempty"`
-}
-
-type geminiCandidate struct {
-	Content geminiContent `json:"content"`
-}
-
-type geminiError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-	Status  string `json:"status"`
-}
-
-// Ollama Cloud API types. Ollama Cloud speaks the OpenAI chat-completions
-// wire format at https://ollama.com/v1/chat/completions.
-type ollamaRequest struct {
-	Model     string          `json:"model"`
-	Messages  []ollamaMessage `json:"messages"`
-	MaxTokens int             `json:"max_tokens"`
-}
-
-type ollamaMessage struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
-}
-
-type ollamaResponse struct {
-	Choices []ollamaChoice `json:"choices"`
-	Error   *ollamaError   `json:"error,omitempty"`
-}
-
-type ollamaChoice struct {
-	Message ollamaMessage `json:"message"`
-}
-
-type ollamaError struct {
 	Message string `json:"message"`
 }
 
@@ -161,283 +93,90 @@ Guidelines:
 
 Analyze the git diff below and generate an appropriate commit message:`
 
-func resolveAICommitSettings(aiConfig config.AIConfig) aiCommitSettings {
-	provider := strings.ToLower(strings.TrimSpace(aiConfig.Provider))
-	if provider == "" {
-		provider = aiProviderClaudeCLI
-	}
-
-	model := strings.TrimSpace(aiConfig.Model)
-
-	switch provider {
-	case aiProviderGemini:
-		if model == "" {
-			model = defaultGeminiModel
-		}
-		return aiCommitSettings{
-			provider: aiProviderGemini,
-			model:    model,
-			envKey:   "GEMINI_API_KEY",
-		}
-	case aiProviderAnthropic:
-		if model == "" {
-			model = defaultAnthropicModel
-		}
-		return aiCommitSettings{
-			provider: aiProviderAnthropic,
-			model:    model,
-			envKey:   "ANTHROPIC_API_KEY",
-		}
-	case aiProviderOllama:
-		if model == "" {
-			model = defaultOllamaModel
-		}
-		return aiCommitSettings{
-			provider: aiProviderOllama,
-			model:    model,
-			envKey:   "OLLAMA_API_KEY",
-		}
-	default:
-		// The claude CLI authenticates with its own stored OAuth credentials,
-		// so there is no envKey to look up. Pin Sonnet rather than inheriting
-		// the CLI's default, which is a heavier model than a commit message needs.
-		if model == "" {
-			model = defaultClaudeCLIModel
-		}
-		return aiCommitSettings{
-			provider: aiProviderClaudeCLI,
-			model:    model,
-			envKey:   "",
-		}
-	}
-}
-
-// GenerateAICommitMessage calls the configured LLM provider to create
-// a commit message based on the staged changes.
-//
-// Returns the generated message, or an empty string if:
-// - AI is disabled in config
-// - The API call fails and fallbackOnError is true
-// - The API call times out
-func (gui *Gui) GenerateAICommitMessage() string {
+// GenerateAICommitMessage asks Claude Sonnet 5.5 for a commit message for the
+// staged changes. Any failure is returned as an error so the caller can show it;
+// there is deliberately no empty-string fallback.
+func (gui *Gui) GenerateAICommitMessage() (string, error) {
 	gui.c.LogAction("Generate AI Commit Message")
 	aiConfig := gui.Config.GetUserConfig().Git.AI
 
-	if !aiConfig.Enabled {
-		gui.c.LogCommand("AI commit generation is disabled in config", false)
-		return ""
-	}
-
-	settings := resolveAICommitSettings(aiConfig)
-	if aiConfig.Provider != "" && strings.ToLower(strings.TrimSpace(aiConfig.Provider)) != settings.provider {
-		gui.c.LogCommand(fmt.Sprintf("Unknown AI provider %q, using claude CLI", aiConfig.Provider), false)
-	}
-
-	var apiKey string
-	if settings.envKey != "" {
-		var err error
-		apiKey, err = loadEnvValue(settings.envKey)
-		if err != nil || apiKey == "" {
-			gui.c.LogCommand(fmt.Sprintf("Error: %s not found in .env file: %v", settings.envKey, err), false)
-			gui.c.Toast(fmt.Sprintf("AI commit failed: %v", err))
-			return ""
-		}
+	apiKey, err := loadAnthropicAPIKey(config.ConfigDir())
+	if err != nil {
+		return "", err
 	}
 
 	gui.c.LogCommand("Getting staged diff...", false)
-	gui.c.Toast("Generating AI commit message...")
-	diff, err := gui.getStagedDiff()
+	diff, err := getStagedDiff()
 	if err != nil {
-		gui.c.LogCommand(fmt.Sprintf("Error: Failed to get staged diff: %v", err), false)
-		if aiConfig.FallbackOnError {
-			return ""
-		}
-		return ""
+		return "", err
 	}
-
 	if diff == "" {
-		gui.c.LogCommand("No staged changes found", false)
-		return ""
+		return "", fmt.Errorf("AI commit message: no staged changes")
 	}
 
 	prompt := aiConfig.Prompt
 	if prompt == "" {
 		prompt = defaultCommitPrompt
-		gui.c.LogCommand("Using default commit message prompt", false)
-	} else {
-		gui.c.LogCommand("Using custom prompt from config", false)
 	}
-
 	fullPrompt := fmt.Sprintf("%s\n\n```diff\n%s\n```", prompt, diff)
 
 	timeout := aiConfig.Timeout
 	if timeout == 0 {
-		// The claude CLI boots a session before it answers, so it needs a far
-		// more generous default than a direct HTTP call does.
-		if settings.provider == aiProviderClaudeCLI {
-			timeout = 60
-		} else {
-			timeout = 10
-		}
+		timeout = defaultAITimeout
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), time.Duration(timeout)*time.Second)
 	defer cancel()
 
-	gui.c.LogCommand(fmt.Sprintf("Calling %s (%s, timeout: %ds)...", settings.provider, settings.model, timeout), false)
+	gui.c.LogCommand(fmt.Sprintf("Calling anthropic (%s, timeout: %ds)...", anthropicModel, timeout), false)
 	startTime := time.Now()
-	message, err := gui.callCommitMessageAPI(ctx, settings, apiKey, fullPrompt)
-	elapsed := time.Since(startTime)
+	message, err := callAnthropicAPI(ctx, anthropicEndpoint, apiKey, fullPrompt)
 	if err != nil {
 		if ctx.Err() == context.DeadlineExceeded {
-			gui.c.LogCommand("Error: AI commit generation timed out", false)
-		} else {
-			gui.c.LogCommand(fmt.Sprintf("Error: AI commit generation failed: %v", err), false)
+			return "", fmt.Errorf("AI commit message timed out after %ds", timeout)
 		}
-		if aiConfig.FallbackOnError {
-			return ""
-		}
-		return ""
+		return "", err
 	}
-
-	gui.c.LogCommand(fmt.Sprintf("AI generated commit message (%d characters) (%dms)", len(message), elapsed.Milliseconds()), false)
+	gui.c.LogCommand(fmt.Sprintf("AI generated commit message (%d characters) (%dms)", len(message), time.Since(startTime).Milliseconds()), false)
 
 	message = cleanMarkdownFormatting(message)
-
-	gui.c.LogCommand("Successfully generated and cleaned commit message", false)
-	gui.c.Toast("AI commit message generated successfully")
-
-	return message
-}
-
-func (gui *Gui) callCommitMessageAPI(ctx context.Context, settings aiCommitSettings, apiKey string, prompt string) (string, error) {
-	switch settings.provider {
-	case aiProviderGemini:
-		return gui.callGeminiAPI(ctx, settings.model, apiKey, prompt)
-	case aiProviderAnthropic:
-		return gui.callAnthropicAPI(ctx, settings.model, apiKey, prompt)
-	case aiProviderOllama:
-		return gui.callOllamaAPI(ctx, settings.model, apiKey, prompt)
-	default:
-		return gui.callClaudeCLI(ctx, settings.model, prompt)
+	if message == "" {
+		return "", fmt.Errorf("AI commit message: model reply was empty after cleanup")
 	}
-}
-
-// callClaudeCLI shells out to the `claude` CLI in print mode, which
-// authenticates with the OAuth credentials the CLI already holds. This bills
-// the Claude subscription rather than metered API credits.
-//
-// ANTHROPIC_API_KEY is stripped from the child environment on purpose: when it
-// is present the CLI prefers it over the stored OAuth token, which silently
-// routes the request back to the metered API.
-func (gui *Gui) callClaudeCLI(ctx context.Context, model string, prompt string) (string, error) {
-	args := []string{"-p"}
-	if model != "" {
-		args = append(args, "--model", model)
-	}
-
-	cmd := exec.CommandContext(ctx, "claude", args...)
-	cmd.Env = environWithout("ANTHROPIC_API_KEY")
-
-	// The prompt goes in on stdin, never as an argv. A user prompt whose line
-	// begins with "-" would otherwise be parsed as a CLI flag, and a large
-	// staged diff could blow past the system's argument-length limit.
-	cmd.Stdin = strings.NewReader(prompt)
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
-	if err := cmd.Run(); err != nil {
-		if ctx.Err() == context.DeadlineExceeded {
-			return "", fmt.Errorf("claude CLI timed out")
-		}
-		msg := strings.TrimSpace(stderr.String())
-		if msg == "" {
-			msg = err.Error()
-		}
-		return "", fmt.Errorf("claude CLI failed: %s", msg)
-	}
-
-	out := strings.TrimSpace(stdout.String())
-	if out == "" {
-		return "", fmt.Errorf("claude CLI returned no output")
-	}
-	return extractCLIMessage(out), nil
-}
-
-// fencedBlockRegex matches a fenced code block and captures its contents.
-var fencedBlockRegex = regexp.MustCompile("(?s)```[a-zA-Z]*\n(.*?)```")
-
-// extractCLIMessage pulls the commit message out of the claude CLI's stdout.
-//
-// The CLI runs the user's full configuration, so hooks and skill-resolution
-// notices can prepend commentary to the answer. When the model fences its
-// reply, that fence is the only part we want; otherwise fall back to the whole
-// output with known preamble lines dropped.
-func extractCLIMessage(out string) string {
-	if m := fencedBlockRegex.FindStringSubmatch(out); m != nil {
-		if inner := strings.TrimSpace(m[1]); inner != "" {
-			return inner
-		}
-	}
-
-	lines := strings.Split(out, "\n")
-	for len(lines) > 0 && strings.HasPrefix(strings.TrimSpace(lines[0]), "Resolved skill:") {
-		lines = lines[1:]
-	}
-	return strings.TrimSpace(strings.Join(lines, "\n"))
-}
-
-// environWithout returns the current environment minus the named variable.
-func environWithout(key string) []string {
-	prefix := key + "="
-	return lo.Filter(os.Environ(), func(kv string, _ int) bool {
-		return !strings.HasPrefix(kv, prefix)
-	})
+	return message, nil
 }
 
 // getStagedDiff retrieves the diff of staged changes
-func (gui *Gui) getStagedDiff() (string, error) {
-	cmd := exec.Command("git", "diff", "--cached")
-	output, err := cmd.CombinedOutput()
+func getStagedDiff() (string, error) {
+	output, err := exec.Command("git", "diff", "--cached").CombinedOutput()
 	if err != nil {
 		return "", fmt.Errorf("git diff failed: %w", err)
 	}
 	return string(output), nil
 }
 
-// callAnthropicAPI makes a direct HTTP call to the Anthropic API
-func (gui *Gui) callAnthropicAPI(ctx context.Context, model string, apiKey string, prompt string) (string, error) {
-	reqBody := anthropicRequest{
-		Model:     model,
+// callAnthropicAPI makes a direct HTTP call to the Anthropic Messages API. The
+// endpoint is a parameter so tests can point it at a local server.
+func callAnthropicAPI(ctx context.Context, endpoint string, apiKey string, prompt string) (string, error) {
+	jsonData, err := json.Marshal(anthropicRequest{
+		Model:     anthropicModel,
 		MaxTokens: defaultAIMaxTokens,
-		Messages: []anthropicMessage{
-			{
-				Role:    "user",
-				Content: prompt,
-			},
-		},
-	}
-
-	jsonData, err := json.Marshal(reqBody)
+		Messages:  []anthropicMessage{{Role: "user", Content: prompt}},
+	})
 	if err != nil {
 		return "", fmt.Errorf("failed to marshal request: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", "https://api.anthropic.com/v1/messages", bytes.NewBuffer(jsonData))
+	req, err := http.NewRequestWithContext(ctx, "POST", endpoint, bytes.NewBuffer(jsonData))
 	if err != nil {
 		return "", fmt.Errorf("failed to create request: %w", err)
 	}
-
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("x-api-key", apiKey)
 	req.Header.Set("anthropic-version", "2023-06-01")
 
-	client := &http.Client{}
-	resp, err := client.Do(req)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("API request failed: %w", err)
+		return "", fmt.Errorf("Anthropic API request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -447,166 +186,53 @@ func (gui *Gui) callAnthropicAPI(ctx context.Context, model string, apiKey strin
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(body))
+		return "", fmt.Errorf("Anthropic API returned status %d: %s", resp.StatusCode, string(body))
 	}
 
 	var apiResp anthropicResponse
 	if err := json.Unmarshal(body, &apiResp); err != nil {
 		return "", fmt.Errorf("failed to parse response: %w", err)
 	}
-
 	if apiResp.Error != nil {
-		return "", fmt.Errorf("API error: %s", apiResp.Error.Message)
+		return "", fmt.Errorf("Anthropic API error: %s", apiResp.Error.Message)
 	}
-
 	if len(apiResp.Content) == 0 {
-		return "", fmt.Errorf("API returned no content")
+		return "", fmt.Errorf("Anthropic API returned no content")
+	}
+	if strings.TrimSpace(apiResp.Content[0].Text) == "" {
+		return "", fmt.Errorf("Anthropic API returned an empty message")
 	}
 
 	return apiResp.Content[0].Text, nil
 }
 
-// callGeminiAPI makes a direct HTTP call to the Google Gemini API
-func (gui *Gui) callGeminiAPI(ctx context.Context, model string, apiKey string, prompt string) (string, error) {
-	reqBody := geminiRequest{
-		Contents: []geminiContent{
-			{
-				Parts: []geminiPart{
-					{Text: prompt},
-				},
-			},
-		},
-		GenerationConfig: geminiGenerationConfig{
-			MaxOutputTokens: defaultAIMaxTokens,
-		},
-	}
-
-	jsonData, err := json.Marshal(reqBody)
-	if err != nil {
-		return "", fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent", model)
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewBuffer(jsonData))
-	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-goog-api-key", apiKey)
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("API request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(body))
-	}
-
-	var apiResp geminiResponse
-	if err := json.Unmarshal(body, &apiResp); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	if apiResp.Error != nil {
-		return "", fmt.Errorf("API error: %s", apiResp.Error.Message)
-	}
-
-	if len(apiResp.Candidates) == 0 || len(apiResp.Candidates[0].Content.Parts) == 0 {
-		return "", fmt.Errorf("API returned no content")
-	}
-
-	return apiResp.Candidates[0].Content.Parts[0].Text, nil
-}
-
-// callOllamaAPI makes a direct HTTP call to Ollama Cloud's OpenAI-compatible
-// chat-completions endpoint.
-func (gui *Gui) callOllamaAPI(ctx context.Context, model string, apiKey string, prompt string) (string, error) {
-	reqBody := ollamaRequest{
-		Model: model,
-		Messages: []ollamaMessage{
-			{
-				Role:    "user",
-				Content: prompt,
-			},
-		},
-		MaxTokens: defaultAIMaxTokens,
-	}
-
-	jsonData, err := json.Marshal(reqBody)
-	if err != nil {
-		return "", fmt.Errorf("failed to marshal request: %w", err)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, "POST", "https://ollama.com/v1/chat/completions", bytes.NewBuffer(jsonData))
-	if err != nil {
-		return "", fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+apiKey)
-
-	client := &http.Client{}
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("API request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return "", fmt.Errorf("failed to read response: %w", err)
-	}
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("API returned status %d: %s", resp.StatusCode, string(body))
-	}
-
-	var apiResp ollamaResponse
-	if err := json.Unmarshal(body, &apiResp); err != nil {
-		return "", fmt.Errorf("failed to parse response: %w", err)
-	}
-
-	if apiResp.Error != nil {
-		return "", fmt.Errorf("API error: %s", apiResp.Error.Message)
-	}
-
-	if len(apiResp.Choices) == 0 {
-		return "", fmt.Errorf("API returned no content")
-	}
-
-	return apiResp.Choices[0].Message.Content, nil
-}
-
-// loadEnvValue reads a key from the .env file in the lazygit config directory.
-func loadEnvValue(key string) (string, error) {
-	envPath := filepath.Join(config.ConfigDir(), ".env")
+// loadAnthropicAPIKey reads ANTHROPIC_API_KEY from <configDir>/.env. A missing
+// file, a missing key and an empty key are all errors that name the file, so
+// the user knows exactly where to put the key.
+func loadAnthropicAPIKey(configDir string) (string, error) {
+	envPath := filepath.Join(configDir, ".env")
 	f, err := os.Open(envPath)
 	if err != nil {
-		return "", fmt.Errorf("cannot open %s: %w", envPath, err)
+		return "", fmt.Errorf("AI commit message: cannot open %s (it must contain %s=...): %w", envPath, anthropicAPIKey, err)
 	}
 	defer f.Close()
 
 	scanner := bufio.NewScanner(f)
-	prefix := key + "="
+	prefix := anthropicAPIKey + "="
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if strings.HasPrefix(line, prefix) {
-			return strings.TrimSpace(line[len(prefix):]), nil
+			key := strings.TrimSpace(line[len(prefix):])
+			if key == "" {
+				return "", fmt.Errorf("AI commit message: %s is empty in %s", anthropicAPIKey, envPath)
+			}
+			return key, nil
 		}
 	}
 	if err := scanner.Err(); err != nil {
-		return "", fmt.Errorf("failed to read %s: %w", envPath, err)
+		return "", fmt.Errorf("AI commit message: failed to read %s: %w", envPath, err)
 	}
-	return "", fmt.Errorf("%s not found in %s", key, envPath)
+	return "", fmt.Errorf("AI commit message: %s not found in %s", anthropicAPIKey, envPath)
 }
 
 // cleanMarkdownFormatting removes markdown code fences and backticks that
