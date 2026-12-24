@@ -43,8 +43,9 @@ type anthropicMessage struct {
 }
 
 type anthropicResponse struct {
-	Content []anthropicContent `json:"content"`
-	Error   *anthropicError    `json:"error,omitempty"`
+	StopReason string             `json:"stop_reason"`
+	Content    []anthropicContent `json:"content"`
+	Error      *anthropicError    `json:"error,omitempty"`
 }
 
 type anthropicContent struct {
@@ -196,14 +197,26 @@ func callAnthropicAPI(ctx context.Context, endpoint string, apiKey string, promp
 	if apiResp.Error != nil {
 		return "", fmt.Errorf("Anthropic API error: %s", apiResp.Error.Message)
 	}
+	switch apiResp.StopReason {
+	case "", "end_turn", "stop_sequence":
+	default:
+		return "", fmt.Errorf("Anthropic did not complete the commit message (stop reason %q)", apiResp.StopReason)
+	}
 	if len(apiResp.Content) == 0 {
 		return "", fmt.Errorf("Anthropic API returned no content")
 	}
-	if strings.TrimSpace(apiResp.Content[0].Text) == "" {
+
+	var parts []string
+	for _, block := range apiResp.Content {
+		if block.Type == "text" && strings.TrimSpace(block.Text) != "" {
+			parts = append(parts, block.Text)
+		}
+	}
+	if len(parts) == 0 {
 		return "", fmt.Errorf("Anthropic API returned an empty message")
 	}
 
-	return apiResp.Content[0].Text, nil
+	return strings.Join(parts, "\n"), nil
 }
 
 // loadAnthropicAPIKey reads ANTHROPIC_API_KEY from <configDir>/.env. A missing

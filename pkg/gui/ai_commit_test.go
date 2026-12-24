@@ -89,49 +89,34 @@ func TestCallAnthropicAPI(t *testing.T) {
 			expected: "Add the thing",
 		},
 		{
-			name:   "thinking precedes the commit message",
-			status: http.StatusOK,
-			body:   `{"content":[{"type":"thinking","thinking":"internal"},{"type":"text","text":"Fix the parser"}],"stop_reason":"end_turn"}`,
-			/* EXPECTED:
+			name:     "thinking precedes the commit message",
+			status:   http.StatusOK,
+			body:     `{"content":[{"type":"thinking","thinking":"internal"},{"type":"text","text":"Fix the parser"}],"stop_reason":"end_turn"}`,
 			expected: "Fix the parser",
-			ACTUAL: */
-			errContains: "empty message",
 		},
 		{
-			name:   "only nonblank text blocks contribute to the message",
-			status: http.StatusOK,
-			body:   `{"content":[{"type":"text","text":"Subject"},{"type":"text","text":" "},{"type":"redacted_thinking","data":"opaque"},{"type":"text","text":"Body"}]}`,
-			/* EXPECTED:
+			name:     "only nonblank text blocks contribute to the message",
+			status:   http.StatusOK,
+			body:     `{"content":[{"type":"text","text":"Subject"},{"type":"text","text":" "},{"type":"redacted_thinking","data":"opaque"},{"type":"text","text":"Body"}]}`,
 			expected: "Subject\nBody",
-			ACTUAL: */
-			expected: "Subject",
 		},
 		{
-			name:   "the output limit interrupts the message",
-			status: http.StatusOK,
-			body:   `{"content":[{"type":"text","text":"Incomplete"}],"stop_reason":"max_tokens"}`,
-			/* EXPECTED:
+			name:        "the output limit interrupts the message",
+			status:      http.StatusOK,
+			body:        `{"content":[{"type":"text","text":"Incomplete"}],"stop_reason":"max_tokens"}`,
 			errContains: "max_tokens",
-			ACTUAL: */
-			expected: "Incomplete",
 		},
 		{
-			name:   "thinking uses the output budget",
-			status: http.StatusOK,
-			body:   `{"content":[{"type":"thinking","thinking":"internal"}],"stop_reason":"max_tokens"}`,
-			/* EXPECTED:
+			name:        "thinking uses the output budget",
+			status:      http.StatusOK,
+			body:        `{"content":[{"type":"thinking","thinking":"internal"}],"stop_reason":"max_tokens"}`,
 			errContains: "max_tokens",
-			ACTUAL: */
-			errContains: "empty message",
 		},
 		{
-			name:   "refusal text cannot become a commit message",
-			status: http.StatusOK,
-			body:   `{"content":[{"type":"text","text":"Declined"}],"stop_reason":"refusal"}`,
-			/* EXPECTED:
+			name:        "refusal text cannot become a commit message",
+			status:      http.StatusOK,
+			body:        `{"content":[{"type":"text","text":"Declined"}],"stop_reason":"refusal"}`,
 			errContains: "refusal",
-			ACTUAL: */
-			expected: "Declined",
 		},
 		{
 			name:        "no text in a completed response",
