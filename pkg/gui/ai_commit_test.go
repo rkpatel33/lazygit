@@ -83,10 +83,61 @@ func TestCallAnthropicAPI(t *testing.T) {
 		errContains string
 	}{
 		{
-			name:     "returns the first text block",
+			name:     "returns a single text block",
 			status:   http.StatusOK,
 			body:     `{"content":[{"type":"text","text":"Add the thing"}]}`,
 			expected: "Add the thing",
+		},
+		{
+			name:   "thinking precedes the commit message",
+			status: http.StatusOK,
+			body:   `{"content":[{"type":"thinking","thinking":"internal"},{"type":"text","text":"Fix the parser"}],"stop_reason":"end_turn"}`,
+			/* EXPECTED:
+			expected: "Fix the parser",
+			ACTUAL: */
+			errContains: "empty message",
+		},
+		{
+			name:   "only nonblank text blocks contribute to the message",
+			status: http.StatusOK,
+			body:   `{"content":[{"type":"text","text":"Subject"},{"type":"text","text":" "},{"type":"redacted_thinking","data":"opaque"},{"type":"text","text":"Body"}]}`,
+			/* EXPECTED:
+			expected: "Subject\nBody",
+			ACTUAL: */
+			expected: "Subject",
+		},
+		{
+			name:   "the output limit interrupts the message",
+			status: http.StatusOK,
+			body:   `{"content":[{"type":"text","text":"Incomplete"}],"stop_reason":"max_tokens"}`,
+			/* EXPECTED:
+			errContains: "max_tokens",
+			ACTUAL: */
+			expected: "Incomplete",
+		},
+		{
+			name:   "thinking uses the output budget",
+			status: http.StatusOK,
+			body:   `{"content":[{"type":"thinking","thinking":"internal"}],"stop_reason":"max_tokens"}`,
+			/* EXPECTED:
+			errContains: "max_tokens",
+			ACTUAL: */
+			errContains: "empty message",
+		},
+		{
+			name:   "refusal text cannot become a commit message",
+			status: http.StatusOK,
+			body:   `{"content":[{"type":"text","text":"Declined"}],"stop_reason":"refusal"}`,
+			/* EXPECTED:
+			errContains: "refusal",
+			ACTUAL: */
+			expected: "Declined",
+		},
+		{
+			name:        "no text in a completed response",
+			status:      http.StatusOK,
+			body:        `{"content":[{"type":"redacted_thinking","data":"opaque"}],"stop_reason":"end_turn"}`,
+			errContains: "empty message",
 		},
 		{
 			name:        "non-200 status is an error that includes the body",
